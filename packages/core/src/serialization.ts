@@ -591,6 +591,7 @@ export interface SerializableSpecial {
   BigInt64Array: string; // base64 string
   BigUint64Array: string; // base64 string
   Date: string; // ISO string
+  DOMException: { message: string; name: string; stack?: string };
   Error: { name: string; message: string; stack?: string; cause?: unknown };
   EvalError: { message: string; stack?: string; cause?: unknown };
   Float32Array: string; // base64 string
@@ -734,6 +735,19 @@ function getCommonReducers(global: Record<string, any> = globalThis) {
       const valid = !Number.isNaN(value.getDate());
       // Note: "." is to avoid returning a falsy value when the date is invalid
       return valid ? value.toISOString() : '.';
+    },
+    // DOMException is a special case: in Node.js it passes isNativeError()
+    // and instanceof Error, but has a unique constructor signature
+    // (message, name) and a read-only numeric `code` property derived from
+    // `name`. It must be checked before the generic Error reducer.
+    DOMException: (value) => {
+      if (!types.isNativeError(value)) return false;
+      if (value.constructor?.name !== 'DOMException') return false;
+      return {
+        message: value.message,
+        name: value.name,
+        stack: value.stack,
+      };
     },
     // Error subclass reducers are intentionally placed before the base Error
     // reducer because devalue uses first-match-wins. Subclass-specific reducers
@@ -1129,6 +1143,20 @@ export function getCommonRevivers(global: Record<string, any> = globalThis) {
       return new global.BigUint64Array(ab);
     },
     Date: (value) => new global.Date(value),
+    DOMException: (value) => {
+      // DOMException may not be available in all contexts (e.g. workflow VM).
+      // Fall back to a plain Error with the DOMException's name if unavailable.
+      const DOMExceptionCtor = global.DOMException;
+      if (typeof DOMExceptionCtor === 'function') {
+        const error = new DOMExceptionCtor(value.message, value.name);
+        if (value.stack !== undefined) error.stack = value.stack;
+        return error;
+      }
+      const error = new global.Error(value.message);
+      error.name = value.name;
+      if (value.stack !== undefined) error.stack = value.stack;
+      return error;
+    },
     // Error subclass revivers reconstruct the correct built-in Error type.
     // The `cause` option is only passed when the serialized data includes it,
     // preserving the distinction between "no cause" and "cause is undefined".
