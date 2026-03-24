@@ -570,8 +570,7 @@ export class WorkflowServerWritableStream extends WritableStream<Uint8Array> {
         // unsettled promise because the cleared timer will never fire.
         const waiters = flushWaiters;
         flushWaiters = [];
-        const abortError =
-          reason ?? new Error("Stream aborted");
+        const abortError = reason ?? new Error('Stream aborted');
         for (const w of waiters) w.reject(abortError);
       },
     });
@@ -581,22 +580,31 @@ export class WorkflowServerWritableStream extends WritableStream<Uint8Array> {
 // Types that need specialized handling when serialized/deserialized
 // ! If a type is added here, it MUST also be added to the `Serializable` type in `schemas.ts`
 export interface SerializableSpecial {
+  AggregateError: {
+    message: string;
+    stack?: string;
+    cause?: unknown;
+    errors: unknown[];
+  };
   ArrayBuffer: string; // base64 string
   BigInt: string; // string representation of bigint
   BigInt64Array: string; // base64 string
   BigUint64Array: string; // base64 string
   Date: string; // ISO string
+  Error: { name: string; message: string; stack?: string; cause?: unknown };
+  EvalError: { message: string; stack?: string; cause?: unknown };
   Float32Array: string; // base64 string
   Float64Array: string; // base64 string
-  Error: Record<string, any>;
   Headers: [string, string][];
   Int8Array: string; // base64 string
   Int16Array: string; // base64 string
   Int32Array: string; // base64 string
   Map: [any, any][];
+  RangeError: { message: string; stack?: string; cause?: unknown };
   ReadableStream:
     | { name: string; type?: 'bytes'; startIndex?: number }
     | { bodyInit: any };
+  ReferenceError: { message: string; stack?: string; cause?: unknown };
   RegExp: { source: string; flags: string };
   Request: {
     method: string;
@@ -629,10 +637,13 @@ export interface SerializableSpecial {
     data: unknown; // The serialized instance data
   };
   Set: any[];
+  SyntaxError: { message: string; stack?: string; cause?: unknown };
   StepFunction: {
     stepId: string;
     closureVars?: Record<string, any>;
   };
+  TypeError: { message: string; stack?: string; cause?: unknown };
+  URIError: { message: string; stack?: string; cause?: unknown };
   URL: string;
   URLSearchParams: string;
   Uint8Array: string; // base64 string
@@ -724,18 +735,94 @@ function getCommonReducers(global: Record<string, any> = globalThis) {
       // Note: "." is to avoid returning a falsy value when the date is invalid
       return valid ? value.toISOString() : '.';
     },
+    // Error subclass reducers are intentionally placed before the base Error
+    // reducer because devalue uses first-match-wins. Subclass-specific reducers
+    // must be checked first so that e.g. a TypeError is serialized as "TypeError"
+    // rather than falling through to the generic "Error" reducer.
+    //
+    // Note: `types.isNativeError()` is used instead of `instanceof` for cross-VM
+    // safety. Errors may originate from a different VM context (e.g. FatalError
+    // from the host context passed into a VM-context workflow). `instanceof`
+    // checks fail across VM boundaries since each context has its own Error
+    // constructor, but `isNativeError()` uses V8's internal type tag which
+    // works across all contexts. After the isNativeError gate, we use the
+    // constructor name to distinguish subclasses since `instanceof` may fail
+    // across VM boundaries.
+    EvalError: (value) => {
+      if (!types.isNativeError(value)) return false;
+      if (value.constructor?.name !== 'EvalError') return false;
+      return {
+        message: value.message,
+        stack: value.stack,
+        cause: value.cause,
+      };
+    },
+    RangeError: (value) => {
+      if (!types.isNativeError(value)) return false;
+      if (value.constructor?.name !== 'RangeError') return false;
+      return {
+        message: value.message,
+        stack: value.stack,
+        cause: value.cause,
+      };
+    },
+    ReferenceError: (value) => {
+      if (!types.isNativeError(value)) return false;
+      if (value.constructor?.name !== 'ReferenceError') return false;
+      return {
+        message: value.message,
+        stack: value.stack,
+        cause: value.cause,
+      };
+    },
+    SyntaxError: (value) => {
+      if (!types.isNativeError(value)) return false;
+      if (value.constructor?.name !== 'SyntaxError') return false;
+      return {
+        message: value.message,
+        stack: value.stack,
+        cause: value.cause,
+      };
+    },
+    TypeError: (value) => {
+      if (!types.isNativeError(value)) return false;
+      if (value.constructor?.name !== 'TypeError') return false;
+      return {
+        message: value.message,
+        stack: value.stack,
+        cause: value.cause,
+      };
+    },
+    URIError: (value) => {
+      if (!types.isNativeError(value)) return false;
+      if (value.constructor?.name !== 'URIError') return false;
+      return {
+        message: value.message,
+        stack: value.stack,
+        cause: value.cause,
+      };
+    },
+    AggregateError: (value) => {
+      if (!types.isNativeError(value)) return false;
+      if (value.constructor?.name !== 'AggregateError') return false;
+      return {
+        message: value.message,
+        stack: value.stack,
+        cause: value.cause,
+        errors: (value as AggregateError).errors,
+      };
+    },
+    // Base Error reducer — catch-all for any Error instance not matched by a
+    // specific subclass reducer above (including user Error subclasses without
+    // WORKFLOW_SERIALIZE). Preserves `name` so the error's identity is retained
+    // even though the exact class cannot be reconstructed.
     Error: (value) => {
-      // Use types.isNativeError() instead of `instanceof global.Error`
-      // because errors may originate from a different VM context (e.g.
-      // FatalError from the host context passed into a VM-context workflow).
-      // `instanceof` checks fail across VM boundaries since each context
-      // has its own Error constructor, but isNativeError() uses V8's
-      // internal type tag which works across all contexts.
       if (!types.isNativeError(value)) return false;
       return {
         name: value.name,
         message: value.message,
         stack: value.stack,
+        cause: value.cause,
       };
     },
     Float32Array: (value) =>
@@ -1034,10 +1121,65 @@ export function getCommonRevivers(global: Record<string, any> = globalThis) {
       return new global.BigUint64Array(ab);
     },
     Date: (value) => new global.Date(value),
+    // Error subclass revivers reconstruct the correct built-in Error type.
+    // The `cause` property is handled by devalue's recursive reviving —
+    // if the serialized `cause` value references another serialized Error,
+    // devalue will revive it before passing it here.
+    EvalError: (value) => {
+      const error = new global.EvalError(value.message, {
+        cause: value.cause,
+      });
+      if (value.stack !== undefined) error.stack = value.stack;
+      return error;
+    },
+    RangeError: (value) => {
+      const error = new global.RangeError(value.message, {
+        cause: value.cause,
+      });
+      if (value.stack !== undefined) error.stack = value.stack;
+      return error;
+    },
+    ReferenceError: (value) => {
+      const error = new global.ReferenceError(value.message, {
+        cause: value.cause,
+      });
+      if (value.stack !== undefined) error.stack = value.stack;
+      return error;
+    },
+    SyntaxError: (value) => {
+      const error = new global.SyntaxError(value.message, {
+        cause: value.cause,
+      });
+      if (value.stack !== undefined) error.stack = value.stack;
+      return error;
+    },
+    TypeError: (value) => {
+      const error = new global.TypeError(value.message, {
+        cause: value.cause,
+      });
+      if (value.stack !== undefined) error.stack = value.stack;
+      return error;
+    },
+    URIError: (value) => {
+      const error = new global.URIError(value.message, {
+        cause: value.cause,
+      });
+      if (value.stack !== undefined) error.stack = value.stack;
+      return error;
+    },
+    AggregateError: (value) => {
+      const error = new global.AggregateError(value.errors, value.message, {
+        cause: value.cause,
+      });
+      if (value.stack !== undefined) error.stack = value.stack;
+      return error;
+    },
+    // Base Error reviver — used for plain Error instances and unrecognized
+    // Error subclasses. Preserves `name` so the error's identity is retained.
     Error: (value) => {
-      const error = new global.Error(value.message);
+      const error = new global.Error(value.message, { cause: value.cause });
       error.name = value.name;
-      error.stack = value.stack;
+      if (value.stack !== undefined) error.stack = value.stack;
       return error;
     },
     Float32Array: (value: string) => {
