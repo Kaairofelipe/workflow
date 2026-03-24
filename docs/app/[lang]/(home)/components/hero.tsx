@@ -40,8 +40,8 @@ export const Hero = ({ title, description }: HeroProps) => {
     <section className="mt-[var(--fd-nav-height)] space-y-6 px-4 pt-16 sm:pt-24 pb-16 text-center">
       <div className="mx-auto w-full max-w-4xl space-y-5">
         <Badge variant="secondary" className="rounded-full">
-          <div className="size-2 rounded-full bg-muted-foreground" />
-          <p>Workflow DevKit is in beta</p>
+          <div className="size-2 rounded-full bg-green-500" />
+          <p>Workflow DevKit is now generally available</p>
         </Badge>
         <h1 className="text-center font-semibold text-4xl leading-[1.1] tracking-tight lg:font-semibold sm:text-5xl! xl:text-6xl! text-balance">
           {title}
