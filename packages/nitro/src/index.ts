@@ -96,14 +96,6 @@ export default {
       nitro.options.alias['debug'] ??= 'debug';
     }
 
-    // NOTE: Externalize .nitro/workflow to prevent dev reloads
-    if (nitro.options.dev) {
-      nitro.options.externals ||= {};
-      nitro.options.externals.external ||= [];
-      const outDir = join(nitro.options.buildDir, 'workflow');
-      nitro.options.externals.external.push((id) => id.startsWith(outDir));
-    }
-
     // Add tsConfig plugin
     if (nitro.options.workflow?.typescriptPlugin) {
       nitro.options.typescript.tsConfig ||= {};
