@@ -28,10 +28,3 @@ declare module 'nitro/types' {
     workflow?: ModuleOptions;
   }
 }
-
-// @ts-expect-error (legacy)
-declare module 'nitropack' {
-  interface NitroOptions {
-    workflow?: ModuleOptions;
-  }
-}

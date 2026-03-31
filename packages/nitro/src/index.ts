@@ -1,9 +1,71 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
+import {
+  BaseBuilder,
+  createBaseBuilderConfig,
+  STEP_QUEUE_TRIGGER,
+  WORKFLOW_QUEUE_TRIGGER,
+} from '@workflow/builders';
 import { workflowTransformPlugin } from '@workflow/rollup';
 import type { Nitro, NitroModule, RollupConfig } from 'nitro/types';
 import { join } from 'pathe';
-import { LocalBuilder, VercelBuilder } from './builders.js';
 import type { ModuleOptions } from './types';
+
+export class WorkflowBuilder extends BaseBuilder {
+  #outDir: string;
+  constructor(nitro: Nitro) {
+    const outDir = join(nitro.options.buildDir, 'workflow');
+    super({
+      ...createBaseBuilderConfig({
+        workingDir: nitro.options.rootDir,
+        watch: nitro.options.dev,
+        dirs: ['.'], // Different apps that use nitro have different directories
+      }),
+      buildTarget: 'next', // Placeholder, not actually used
+    });
+    this.#outDir = outDir;
+  }
+
+  override async build(): Promise<void> {
+    const inputFiles = await this.getInputFiles();
+    await mkdir(this.#outDir, { recursive: true });
+
+    const { manifest: workflowsManifest } = await this.createWorkflowsBundle({
+      outfile: join(this.#outDir, 'workflows.mjs'),
+      bundleFinalOutput: false,
+      format: 'esm',
+      inputFiles,
+    });
+
+    const { manifest: stepsManifest } = await this.createStepsBundle({
+      outfile: join(this.#outDir, 'steps.mjs'),
+      externalizeNonSteps: true,
+      format: 'esm',
+      inputFiles,
+    });
+
+    await this.createWebhookBundle({
+      outfile: join(this.#outDir, 'webhook.mjs'),
+      bundle: false,
+    });
+
+    // Merge manifests from both bundles
+    const manifest = {
+      steps: { ...stepsManifest.steps, ...workflowsManifest.steps },
+      workflows: {
+        ...stepsManifest.workflows,
+        ...workflowsManifest.workflows,
+      },
+      classes: { ...stepsManifest.classes, ...workflowsManifest.classes },
+    };
+
+    await this.createManifest({
+      workflowBundlePath: join(this.#outDir, 'workflows.mjs'),
+      manifestDir: this.#outDir,
+      manifest,
+    });
+  }
+}
 
 export type { ModuleOptions };
 
@@ -52,79 +114,93 @@ export default {
       });
     }
 
-    // Generate functions for vercel build
+    // Configure Vercel function rules for workflow routes (queue triggers, maxDuration).
     if (isVercelDeploy) {
-      nitro.hooks.hook('compiled', async () => {
-        await new VercelBuilder(nitro).build();
+      nitro.options.vercel ??= {};
+      nitro.options.vercel.functionRules ??= {};
+
+      const runtime = nitro.options.workflow?.runtime;
+
+      nitro.options.vercel.functionRules['/.well-known/workflow/v1/step'] = {
+        ...(runtime && { runtime }),
+        // @ts-expect-error - TODO: fixed in next nitro release
+        maxDuration: 'max',
+        experimentalTriggers: [STEP_QUEUE_TRIGGER],
+      };
+
+      nitro.options.vercel.functionRules['/.well-known/workflow/v1/flow'] = {
+        ...(runtime && { runtime }),
+        maxDuration: 60,
+        experimentalTriggers: [WORKFLOW_QUEUE_TRIGGER],
+      };
+
+      if (runtime) {
+        nitro.options.vercel.functionRules[
+          '/.well-known/workflow/v1/webhook/**'
+        ] = { runtime };
+      }
+    }
+
+    // Generate workflow bundles (used by virtual handlers below)
+    const builder = new WorkflowBuilder(nitro);
+    let isInitialBuild = true;
+
+    nitro.hooks.hook('build:before', async () => {
+      await builder.build();
+
+      // For prod: write the manifest handler file with inlined content
+      // now that the builder has generated the manifest. Rollup will
+      // bundle this file into the compiled output.
+      if (!nitro.options.dev && process.env.WORKFLOW_PUBLIC_MANIFEST === '1') {
+        writeManifestHandler(nitro);
+      }
+    });
+
+    // Allows for HMR - but skip the first dev:reload since build:before already ran
+    if (nitro.options.dev) {
+      nitro.hooks.hook('dev:reload', async () => {
+        if (isInitialBuild) {
+          isInitialBuild = false;
+          return;
+        }
+        await builder.build();
       });
     }
 
-    // Generate local bundles for dev and local prod
-    if (!isVercelDeploy) {
-      const builder = new LocalBuilder(nitro);
-      let isInitialBuild = true;
+    // Register workflow routes as handlers
+    addVirtualHandler(
+      nitro,
+      '/.well-known/workflow/v1/webhook/:token',
+      'workflow/webhook.mjs'
+    );
 
-      nitro.hooks.hook('build:before', async () => {
-        await builder.build();
+    addVirtualHandler(
+      nitro,
+      '/.well-known/workflow/v1/step',
+      'workflow/steps.mjs'
+    );
 
-        // For prod: write the manifest handler file with inlined content
-        // now that the builder has generated the manifest. Rollup will
-        // bundle this file into the compiled output.
-        if (
-          !nitro.options.dev &&
-          process.env.WORKFLOW_PUBLIC_MANIFEST === '1'
-        ) {
-          writeManifestHandler(nitro);
-        }
-      });
+    addVirtualHandler(
+      nitro,
+      '/.well-known/workflow/v1/flow',
+      'workflow/workflows.mjs'
+    );
 
-      // Allows for HMR - but skip the first dev:reload since build:before already ran
-      if (nitro.options.dev) {
-        nitro.hooks.hook('dev:reload', async () => {
-          if (isInitialBuild) {
-            isInitialBuild = false;
-            return;
-          }
-          await builder.build();
-        });
+    // Expose manifest as a public HTTP route when WORKFLOW_PUBLIC_MANIFEST=1
+    if (process.env.WORKFLOW_PUBLIC_MANIFEST === '1') {
+      // Write a placeholder handler file so rollup can resolve the path
+      // during prod compilation. It will be overwritten with the real
+      // manifest content by writeManifestHandler() in build:before.
+      if (!nitro.options.dev) {
+        const dir = join(nitro.options.buildDir, 'workflow');
+        mkdirSync(dir, { recursive: true });
+        const handlerPath = join(dir, 'manifest-handler.mjs');
+        writeFileSync(
+          handlerPath,
+          'export default async () => new Response("Manifest not found", { status: 404 });\n'
+        );
       }
-
-      addVirtualHandler(
-        nitro,
-        '/.well-known/workflow/v1/webhook/:token',
-        'workflow/webhook.mjs'
-      );
-
-      addVirtualHandler(
-        nitro,
-        '/.well-known/workflow/v1/step',
-        'workflow/steps.mjs'
-      );
-
-      addVirtualHandler(
-        nitro,
-        '/.well-known/workflow/v1/flow',
-        'workflow/workflows.mjs'
-      );
-
-      // Expose manifest as a public HTTP route when WORKFLOW_PUBLIC_MANIFEST=1
-      if (process.env.WORKFLOW_PUBLIC_MANIFEST === '1') {
-        // Write a placeholder manifest-data.mjs so rollup can resolve the
-        // import. It will be overwritten with the real manifest in build:before.
-        // Write a placeholder handler file so rollup can resolve the path
-        // during prod compilation. It will be overwritten with the real
-        // manifest content by writeManifestHandler() in build:before.
-        if (!nitro.options.dev) {
-          const dir = join(nitro.options.buildDir, 'workflow');
-          mkdirSync(dir, { recursive: true });
-          const handlerPath = join(dir, 'manifest-handler.mjs');
-          writeFileSync(
-            handlerPath,
-            'export default async () => new Response("Manifest not found", { status: 404 });\n'
-          );
-        }
-        addManifestHandler(nitro);
-      }
+      addManifestHandler(nitro);
     }
   },
 } satisfies NitroModule;
@@ -135,16 +211,7 @@ function addVirtualHandler(nitro: Nitro, route: string, buildPath: string) {
     handler: `#${buildPath}`,
   });
 
-  if (!nitro.routing) {
-    // Nitro v2 (legacy)
-    nitro.options.virtual[`#${buildPath}`] = /* js */ `
-    import { fromWebHandler } from "h3";
-    import { POST } from "${join(nitro.options.buildDir, buildPath)}";
-    export default fromWebHandler(POST);
-  `;
-  } else {
-    // Nitro v3+ (native web handlers)
-    nitro.options.virtual[`#${buildPath}`] = /* js */ `
+  nitro.options.virtual[`#${buildPath}`] = /* js */ `
     import { POST } from "${join(nitro.options.buildDir, buildPath)}";
     export default async ({ req }) => {
       try {
@@ -155,7 +222,6 @@ function addVirtualHandler(nitro: Nitro, route: string, buildPath: string) {
       }
     };
   `;
-  }
 }
 
 const MANIFEST_VIRTUAL_ID = '#workflow/manifest-handler';
@@ -172,23 +238,7 @@ function addManifestHandler(nitro: Nitro) {
     // Dev mode: use a virtual handler that reads the manifest from disk at
     // request time. The absolute path is valid because we're on the build machine.
     nitro.options.handlers.push({ route, handler: MANIFEST_VIRTUAL_ID });
-    nitro.options.virtual[MANIFEST_VIRTUAL_ID] = !nitro.routing
-      ? /* js */ `
-      import { fromWebHandler } from "h3";
-      import { readFileSync } from "node:fs";
-      function GET() {
-        try {
-          const manifest = readFileSync(${JSON.stringify(manifestPath)}, "utf-8");
-          return new Response(manifest, {
-            headers: { "content-type": "application/json" },
-          });
-        } catch {
-          return new Response("Manifest not found", { status: 404 });
-        }
-      }
-      export default fromWebHandler(GET);
-    `
-      : /* js */ `
+    nitro.options.virtual[MANIFEST_VIRTUAL_ID] = /* js */ `
       import { readFileSync } from "node:fs";
       export default async () => {
         try {
@@ -227,27 +277,19 @@ function writeManifestHandler(nitro: Nitro) {
     const manifestContent = readFileSync(manifestPath, 'utf-8');
     JSON.parse(manifestContent); // validate
 
-    const handlerCode = !nitro.routing
-      ? `import { fromWebHandler } from "h3";
-const manifest = ${JSON.stringify(manifestContent)};
-export default fromWebHandler(() => new Response(manifest, {
-  headers: { "content-type": "application/json" },
-}));
-`
-      : `const manifest = ${JSON.stringify(manifestContent)};
+    writeFileSync(
+      handlerPath,
+      `const manifest = ${JSON.stringify(manifestContent)};
 export default async () => new Response(manifest, {
   headers: { "content-type": "application/json" },
 });
-`;
-    writeFileSync(handlerPath, handlerCode);
-  } catch {
-    // Write a 404 fallback handler
-    const fallback = !nitro.routing
-      ? `import { fromWebHandler } from "h3";
-export default fromWebHandler(() => new Response("Manifest not found", { status: 404 }));
 `
-      : `export default async () => new Response("Manifest not found", { status: 404 });
-`;
-    writeFileSync(handlerPath, fallback);
+    );
+  } catch {
+    writeFileSync(
+      handlerPath,
+      `export default async () => new Response("Manifest not found", { status: 404 });
+`
+    );
   }
 }

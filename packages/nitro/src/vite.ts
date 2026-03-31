@@ -5,12 +5,11 @@ import type { Nitro } from 'nitro/types';
 import type {} from 'nitro/vite';
 import { join } from 'pathe';
 import type { Plugin } from 'vite';
-import { LocalBuilder } from './builders.js';
-import type { ModuleOptions } from './index.js';
+import { WorkflowBuilder, type ModuleOptions } from './index.js';
 import nitroModule from './index.js';
 
 export function workflow(options?: ModuleOptions): Plugin[] {
-  let builder: LocalBuilder;
+  let builder: WorkflowBuilder;
   let workflowBuildDir: string;
   const enqueue = createBuildQueue();
 
@@ -42,7 +41,7 @@ export function workflow(options?: ModuleOptions): Plugin[] {
             _vite: true,
           };
           if (nitro.options.dev) {
-            builder = new LocalBuilder(nitro);
+            builder = new WorkflowBuilder(nitro);
           }
           return nitroModule.setup(nitro);
         },
