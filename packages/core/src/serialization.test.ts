@@ -3512,6 +3512,34 @@ describe('built-in Error subclass serialization', () => {
     expect(runInContext('__testVal.message', context)).toBe('host abort');
     expect(runInContext('__testVal.name', context)).toBe('AbortError');
   });
+
+  it('should fall back to plain Error when DOMException is unavailable in context', async () => {
+    const error = new DOMException('abort', 'AbortError');
+    const serialized = await dehydrateStepReturnValue(
+      error,
+      mockRunId,
+      noEncryptionKey
+    );
+    // Create a context without DOMException to test the fallback path
+    const { globalThis: noDomGlobalThis } = createContext({
+      seed: 'test-no-dom',
+      fixedTimestamp: 1714857600000,
+    });
+    // Explicitly ensure DOMException is NOT available
+    delete (noDomGlobalThis as any).DOMException;
+
+    const hydrated = (await hydrateStepReturnValue(
+      serialized,
+      mockRunId,
+      noEncryptionKey,
+      noDomGlobalThis
+    )) as Error;
+    // Should fall back to a plain Error with the DOMException's name preserved
+    expect(hydrated.message).toBe('abort');
+    expect(hydrated.name).toBe('AbortError');
+    // Should NOT be a DOMException instance (since the constructor wasn't available)
+    expect(hydrated).not.toBeInstanceOf(DOMException);
+  });
 });
 
 describe('format prefix system', () => {
