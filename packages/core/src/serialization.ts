@@ -751,66 +751,73 @@ function getCommonReducers(global: Record<string, any> = globalThis) {
     EvalError: (value) => {
       if (!types.isNativeError(value)) return false;
       if (value.constructor?.name !== 'EvalError') return false;
-      return {
+      const reduced: SerializableSpecial['EvalError'] = {
         message: value.message,
         stack: value.stack,
-        cause: value.cause,
       };
+      if ('cause' in value) reduced.cause = value.cause;
+      return reduced;
     },
     RangeError: (value) => {
       if (!types.isNativeError(value)) return false;
       if (value.constructor?.name !== 'RangeError') return false;
-      return {
+      const reduced: SerializableSpecial['RangeError'] = {
         message: value.message,
         stack: value.stack,
-        cause: value.cause,
       };
+      if ('cause' in value) reduced.cause = value.cause;
+      return reduced;
     },
     ReferenceError: (value) => {
       if (!types.isNativeError(value)) return false;
       if (value.constructor?.name !== 'ReferenceError') return false;
-      return {
+      const reduced: SerializableSpecial['ReferenceError'] = {
         message: value.message,
         stack: value.stack,
-        cause: value.cause,
       };
+      if ('cause' in value) reduced.cause = value.cause;
+      return reduced;
     },
     SyntaxError: (value) => {
       if (!types.isNativeError(value)) return false;
       if (value.constructor?.name !== 'SyntaxError') return false;
-      return {
+      const reduced: SerializableSpecial['SyntaxError'] = {
         message: value.message,
         stack: value.stack,
-        cause: value.cause,
       };
+      if ('cause' in value) reduced.cause = value.cause;
+      return reduced;
     },
     TypeError: (value) => {
       if (!types.isNativeError(value)) return false;
       if (value.constructor?.name !== 'TypeError') return false;
-      return {
+      const reduced: SerializableSpecial['TypeError'] = {
         message: value.message,
         stack: value.stack,
-        cause: value.cause,
       };
+      if ('cause' in value) reduced.cause = value.cause;
+      return reduced;
     },
     URIError: (value) => {
       if (!types.isNativeError(value)) return false;
       if (value.constructor?.name !== 'URIError') return false;
-      return {
+      const reduced: SerializableSpecial['URIError'] = {
         message: value.message,
         stack: value.stack,
-        cause: value.cause,
       };
+      if ('cause' in value) reduced.cause = value.cause;
+      return reduced;
     },
     AggregateError: (value) => {
       if (!types.isNativeError(value)) return false;
       if (value.constructor?.name !== 'AggregateError') return false;
-      return {
+      const reduced: SerializableSpecial['AggregateError'] = {
         message: value.message,
         stack: value.stack,
-        cause: value.cause,
         errors: (value as AggregateError).errors,
       };
+      if ('cause' in value) reduced.cause = value.cause;
+      return reduced;
     },
     // Base Error reducer — catch-all for any Error instance not matched by a
     // specific subclass reducer above (including user Error subclasses without
@@ -818,12 +825,13 @@ function getCommonReducers(global: Record<string, any> = globalThis) {
     // even though the exact class cannot be reconstructed.
     Error: (value) => {
       if (!types.isNativeError(value)) return false;
-      return {
+      const reduced: SerializableSpecial['Error'] = {
         name: value.name,
         message: value.message,
         stack: value.stack,
-        cause: value.cause,
       };
+      if ('cause' in value) reduced.cause = value.cause;
+      return reduced;
     },
     Float32Array: (value) =>
       value instanceof global.Float32Array && viewToBase64(value),
@@ -1122,62 +1130,59 @@ export function getCommonRevivers(global: Record<string, any> = globalThis) {
     },
     Date: (value) => new global.Date(value),
     // Error subclass revivers reconstruct the correct built-in Error type.
-    // The `cause` property is handled by devalue's recursive reviving —
-    // if the serialized `cause` value references another serialized Error,
-    // devalue will revive it before passing it here.
+    // The `cause` option is only passed when the serialized data includes it,
+    // preserving the distinction between "no cause" and "cause is undefined".
     EvalError: (value) => {
-      const error = new global.EvalError(value.message, {
-        cause: value.cause,
-      });
+      const opts = 'cause' in value ? { cause: value.cause } : undefined;
+      const error = new global.EvalError(value.message, opts);
       if (value.stack !== undefined) error.stack = value.stack;
       return error;
     },
     RangeError: (value) => {
-      const error = new global.RangeError(value.message, {
-        cause: value.cause,
-      });
+      const opts = 'cause' in value ? { cause: value.cause } : undefined;
+      const error = new global.RangeError(value.message, opts);
       if (value.stack !== undefined) error.stack = value.stack;
       return error;
     },
     ReferenceError: (value) => {
-      const error = new global.ReferenceError(value.message, {
-        cause: value.cause,
-      });
+      const opts = 'cause' in value ? { cause: value.cause } : undefined;
+      const error = new global.ReferenceError(value.message, opts);
       if (value.stack !== undefined) error.stack = value.stack;
       return error;
     },
     SyntaxError: (value) => {
-      const error = new global.SyntaxError(value.message, {
-        cause: value.cause,
-      });
+      const opts = 'cause' in value ? { cause: value.cause } : undefined;
+      const error = new global.SyntaxError(value.message, opts);
       if (value.stack !== undefined) error.stack = value.stack;
       return error;
     },
     TypeError: (value) => {
-      const error = new global.TypeError(value.message, {
-        cause: value.cause,
-      });
+      const opts = 'cause' in value ? { cause: value.cause } : undefined;
+      const error = new global.TypeError(value.message, opts);
       if (value.stack !== undefined) error.stack = value.stack;
       return error;
     },
     URIError: (value) => {
-      const error = new global.URIError(value.message, {
-        cause: value.cause,
-      });
+      const opts = 'cause' in value ? { cause: value.cause } : undefined;
+      const error = new global.URIError(value.message, opts);
       if (value.stack !== undefined) error.stack = value.stack;
       return error;
     },
     AggregateError: (value) => {
-      const error = new global.AggregateError(value.errors, value.message, {
-        cause: value.cause,
-      });
+      const opts = 'cause' in value ? { cause: value.cause } : undefined;
+      const error = new global.AggregateError(
+        value.errors,
+        value.message,
+        opts
+      );
       if (value.stack !== undefined) error.stack = value.stack;
       return error;
     },
     // Base Error reviver — used for plain Error instances and unrecognized
     // Error subclasses. Preserves `name` so the error's identity is retained.
     Error: (value) => {
-      const error = new global.Error(value.message, { cause: value.cause });
+      const opts = 'cause' in value ? { cause: value.cause } : undefined;
+      const error = new global.Error(value.message, opts);
       error.name = value.name;
       if (value.stack !== undefined) error.stack = value.stack;
       return error;

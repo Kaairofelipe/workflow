@@ -3437,14 +3437,14 @@ describe('built-in Error subclass serialization', () => {
     expect(runInContext('__testVal.message', context)).toBe('host range error');
   });
 
-  it('should round-trip Error with undefined cause (should not set cause)', async () => {
+  it('should not set cause on hydrated Error when original had no cause', async () => {
     const error = new Error('no cause');
     // Error without cause option should not have `cause` property at all
     expect('cause' in error).toBe(false);
     const hydrated = (await roundTrip(error)) as Error;
     expect(hydrated.message).toBe('no cause');
-    // cause should be undefined (passed through constructor with { cause: undefined })
-    // which is fine — the key distinction is message/stack/name are preserved
+    // Hydrated error should also not have a `cause` property set
+    expect('cause' in hydrated).toBe(false);
   });
 });
 
