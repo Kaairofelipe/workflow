@@ -2,4 +2,4 @@
 "@workflow/core": patch
 ---
 
-Add first-class serialization support for `DOMException`, preserving `message`, `name`, and derived `code` across the devalue pipeline
+Add `DOMException` to the workflow VM context and add first-class serialization support, preserving `message`, `name`, and derived `code` across serialization boundaries
