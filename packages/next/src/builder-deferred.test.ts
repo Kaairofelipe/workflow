@@ -2,41 +2,52 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-describe('NextDeferredBuilder', () => {
+// Spy on BaseBuilder.discoverEntries to verify when discovery is called
+// without mocking the entire implementation
+const discoverEntriesSpy = vi.fn();
+
+vi.mock('@workflow/builders', async () => {
+  const actual = await vi.importActual('@workflow/builders');
+  return {
+    ...actual,
+    BaseBuilder: class extends (actual as any).BaseBuilder {
+      protected async discoverEntries(...args: any[]) {
+        discoverEntriesSpy(...args);
+        return super.discoverEntries(...args);
+      }
+    },
+  };
+});
+
+describe('NextDeferredBuilder conditional discovery', () => {
   let testDir: string;
-  let consoleLogSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(async () => {
     testDir = join(process.cwd(), '.test-deferred-builder');
     await mkdir(testDir, { recursive: true });
-    consoleLogSpy = vi.spyOn(console, 'log');
+    discoverEntriesSpy.mockClear();
   });
 
   afterEach(async () => {
-    consoleLogSpy.mockRestore();
     await rm(testDir, { recursive: true, force: true });
   });
 
-  it('should not perform eager workflow discovery during initialization', async () => {
-    // Create a test workflow file
-    const workflowsDir = join(testDir, 'workflows');
-    await mkdir(workflowsDir, { recursive: true });
+  it('should skip discovery in dev mode when cache exists', async () => {
+    // Create cache directory and cache file
+    const cacheDir = join(testDir, '.next', 'cache');
+    await mkdir(cacheDir, { recursive: true });
     await writeFile(
-      join(workflowsDir, 'test.ts'),
-      `
-      "use workflow";
-      export async function testWorkflow() {
-        return "test";
-      }
-      `,
+      join(cacheDir, 'workflows.json'),
+      JSON.stringify({
+        workflowFiles: [join(testDir, 'workflows/test.ts')],
+        stepFiles: [],
+      }),
       'utf-8'
     );
 
-    // Import the builder
     const { getNextBuilderDeferred } = await import('./builder-deferred.js');
     const NextDeferredBuilder = await getNextBuilderDeferred();
 
-    // Create an instance with test config
     const builder = new NextDeferredBuilder({
       dirs: ['workflows'],
       workingDir: testDir,
@@ -45,21 +56,75 @@ describe('NextDeferredBuilder', () => {
       workflowsBundlePath: '',
       webhookBundlePath: '',
       distDir: '.next',
+      watch: true, // Dev mode
     });
 
-    // Clear any logs from builder instantiation
-    consoleLogSpy.mockClear();
+    // @ts-ignore - accessing private method for testing
+    await builder.initializeDiscoveryState();
 
-    // Call build which triggers initializeDiscoveryState
-    await builder.build();
+    // In dev mode with cache, discoverEntries should NOT be called
+    expect(discoverEntriesSpy).not.toHaveBeenCalled();
+  });
 
-    // Check that "Discovering workflow directives" log was NOT printed
-    const discoveryLogs = consoleLogSpy.mock.calls.filter((call) =>
-      call.some((arg) =>
-        String(arg).includes('Discovering workflow directives')
-      )
+  it('should perform discovery in production builds', async () => {
+    // Create a workflow file
+    const workflowsDir = join(testDir, 'workflows');
+    await mkdir(workflowsDir, { recursive: true });
+    await writeFile(
+      join(workflowsDir, 'test.ts'),
+      '"use workflow";\nexport async function test() {}',
+      'utf-8'
     );
 
-    expect(discoveryLogs).toHaveLength(0);
+    const { getNextBuilderDeferred } = await import('./builder-deferred.js');
+    const NextDeferredBuilder = await getNextBuilderDeferred();
+
+    const builder = new NextDeferredBuilder({
+      dirs: ['workflows'],
+      workingDir: testDir,
+      buildTarget: 'next',
+      stepsBundlePath: '',
+      workflowsBundlePath: '',
+      webhookBundlePath: '',
+      distDir: '.next',
+      watch: false, // Production mode
+    });
+
+    // @ts-ignore - accessing private method for testing
+    await builder.initializeDiscoveryState();
+
+    // In production, discoverEntries SHOULD be called
+    expect(discoverEntriesSpy).toHaveBeenCalled();
+  });
+
+  it('should perform discovery on first dev build when no cache', async () => {
+    // Create a workflow file but no cache
+    const workflowsDir = join(testDir, 'workflows');
+    await mkdir(workflowsDir, { recursive: true });
+    await writeFile(
+      join(workflowsDir, 'test.ts'),
+      '"use workflow";\nexport async function test() {}',
+      'utf-8'
+    );
+
+    const { getNextBuilderDeferred } = await import('./builder-deferred.js');
+    const NextDeferredBuilder = await getNextBuilderDeferred();
+
+    const builder = new NextDeferredBuilder({
+      dirs: ['workflows'],
+      workingDir: testDir,
+      buildTarget: 'next',
+      stepsBundlePath: '',
+      workflowsBundlePath: '',
+      webhookBundlePath: '',
+      distDir: '.next',
+      watch: true, // Dev mode
+    });
+
+    // @ts-ignore - accessing private method for testing
+    await builder.initializeDiscoveryState();
+
+    // First dev build with no cache, discoverEntries SHOULD be called
+    expect(discoverEntriesSpy).toHaveBeenCalled();
   });
 });

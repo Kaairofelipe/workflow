@@ -671,10 +671,63 @@ export async function getNextBuilderDeferred() {
       }
 
       await this.loadWorkflowsCache();
-      // In deferred mode, skip eager discovery entirely.
-      // Workflows are discovered on-demand via loader socket notifications.
-      // Eager discovery only happens in eager mode (builder-eager.ts).
+
+      // In production builds (watch: false), socket notifications don't trigger
+      // rebuilds (scheduleDeferredRebuild is a no-op). We need initial discovery
+      // to bootstrap. In dev mode (watch: true), socket notifications work, so
+      // we can skip initial discovery after the first build (when cache exists).
+      const hasCache =
+        this.discoveredWorkflowFiles.size > 0 ||
+        this.discoveredStepFiles.size > 0 ||
+        this.discoveredSerdeFiles.size > 0;
+      const isProduction = !this.config.watch;
+
+      if (isProduction || !hasCache) {
+        await this.loadDiscoveredEntriesFromInputGraph();
+      }
+
       this.cacheInitialized = true;
+    }
+
+    private async loadDiscoveredEntriesFromInputGraph(): Promise<void> {
+      const inputFiles = await this.getInputFiles();
+      if (inputFiles.length === 0) {
+        return;
+      }
+
+      const { discoveredWorkflows, discoveredSteps, discoveredSerdeFiles } =
+        await this.discoverEntries(inputFiles, this.config.workingDir);
+      const { workflowFiles, stepFiles, serdeFiles } =
+        await this.reconcileDiscoveredEntries({
+          workflowCandidates: discoveredWorkflows,
+          stepCandidates: discoveredSteps,
+          serdeCandidates: discoveredSerdeFiles,
+          validatePatterns: true,
+        });
+
+      let hasChanges = false;
+      for (const filePath of workflowFiles) {
+        if (!this.discoveredWorkflowFiles.has(filePath)) {
+          this.discoveredWorkflowFiles.add(filePath);
+          hasChanges = true;
+        }
+      }
+      for (const filePath of stepFiles) {
+        if (!this.discoveredStepFiles.has(filePath)) {
+          this.discoveredStepFiles.add(filePath);
+          hasChanges = true;
+        }
+      }
+      for (const filePath of serdeFiles) {
+        if (!this.discoveredSerdeFiles.has(filePath)) {
+          this.discoveredSerdeFiles.add(filePath);
+          hasChanges = true;
+        }
+      }
+
+      if (hasChanges) {
+        this.scheduleWorkflowsCacheWrite();
+      }
     }
 
     private getDistDir(): string {
@@ -875,10 +928,18 @@ export async function getNextBuilderDeferred() {
             /\\/g,
             '/'
           );
+
+          // Skip generated files and most node_modules, but allow @workflow scoped packages
+          // to be discovered (they may contain step functions that need to be registered)
+          const isWorkflowPackage =
+            normalizedSourcePathForCheck.includes('/node_modules/@workflow/') ||
+            normalizedSourcePathForCheck.includes('/.pnpm/@workflow+');
           if (
             normalizedSourcePathForCheck.includes('/.well-known/workflow/') ||
-            normalizedSourcePathForCheck.includes('/node_modules/') ||
-            normalizedSourcePathForCheck.includes('/.pnpm/') ||
+            (normalizedSourcePathForCheck.includes('/node_modules/') &&
+              !isWorkflowPackage) ||
+            (normalizedSourcePathForCheck.includes('/.pnpm/') &&
+              !isWorkflowPackage) ||
             normalizedSourcePathForCheck.includes('/.next/') ||
             normalizedSourcePathForCheck.endsWith('/virtual-entry.js')
           ) {
@@ -1364,11 +1425,17 @@ export async function getNextBuilderDeferred() {
 
     private shouldSkipTransitiveStepFile(filePath: string): boolean {
       const normalizedPath = filePath.replace(/\\/g, '/');
+
+      // Allow @workflow scoped packages to be followed transitively
+      const isWorkflowPackage =
+        normalizedPath.includes('/node_modules/@workflow/') ||
+        normalizedPath.includes('/.pnpm/@workflow+');
+
       return (
         normalizedPath.includes('/.well-known/workflow/') ||
         normalizedPath.includes('/.next/') ||
-        normalizedPath.includes('/node_modules/') ||
-        normalizedPath.includes('/.pnpm/')
+        (normalizedPath.includes('/node_modules/') && !isWorkflowPackage) ||
+        (normalizedPath.includes('/.pnpm/') && !isWorkflowPackage)
       );
     }
 
