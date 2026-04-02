@@ -1144,16 +1144,7 @@ export function getCommonRevivers(global: Record<string, any> = globalThis) {
     },
     Date: (value) => new global.Date(value),
     DOMException: (value) => {
-      // DOMException may not be available in all contexts (e.g. workflow VM).
-      // Fall back to a plain Error with the DOMException's name if unavailable.
-      const DOMExceptionCtor = global.DOMException;
-      if (typeof DOMExceptionCtor === 'function') {
-        const error = new DOMExceptionCtor(value.message, value.name);
-        if (value.stack !== undefined) error.stack = value.stack;
-        return error;
-      }
-      const error = new global.Error(value.message);
-      error.name = value.name;
+      const error = new global.DOMException(value.message, value.name);
       if (value.stack !== undefined) error.stack = value.stack;
       return error;
     },

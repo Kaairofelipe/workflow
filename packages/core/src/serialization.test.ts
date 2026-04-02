@@ -3189,7 +3189,6 @@ describe('built-in Error subclass serialization', () => {
   vmGlobalThis.Response = globalThis.Response;
   vmGlobalThis.ReadableStream = globalThis.ReadableStream;
   vmGlobalThis.WritableStream = globalThis.WritableStream;
-  vmGlobalThis.DOMException = globalThis.DOMException;
 
   // Round-trip within the same (host) context — for testing type preservation
   async function roundTrip(value: unknown) {
@@ -3513,32 +3512,21 @@ describe('built-in Error subclass serialization', () => {
     expect(runInContext('__testVal.name', context)).toBe('AbortError');
   });
 
-  it('should fall back to plain Error when DOMException is unavailable in context', async () => {
-    const error = new DOMException('abort', 'AbortError');
-    const serialized = await dehydrateStepReturnValue(
-      error,
-      mockRunId,
-      noEncryptionKey
-    );
-    // Create a context without DOMException to test the fallback path
-    const { globalThis: noDomGlobalThis } = createContext({
-      seed: 'test-no-dom',
+  it('should have DOMException available in VM context by default', () => {
+    // DOMException is a standard Web API that is passed through to the VM
+    // context by createContext(), so it should always be available.
+    const { context: freshContext } = createContext({
+      seed: 'test-dom-available',
       fixedTimestamp: 1714857600000,
     });
-    // Explicitly ensure DOMException is NOT available
-    delete (noDomGlobalThis as any).DOMException;
-
-    const hydrated = (await hydrateStepReturnValue(
-      serialized,
-      mockRunId,
-      noEncryptionKey,
-      noDomGlobalThis
-    )) as Error;
-    // Should fall back to a plain Error with the DOMException's name preserved
-    expect(hydrated.message).toBe('abort');
-    expect(hydrated.name).toBe('AbortError');
-    // Should NOT be a DOMException instance (since the constructor wasn't available)
-    expect(hydrated).not.toBeInstanceOf(DOMException);
+    expect(runInContext('typeof DOMException', freshContext)).toBe('function');
+    const result = runInContext(
+      'new DOMException("test", "AbortError")',
+      freshContext
+    );
+    expect(result).toBeInstanceOf(DOMException);
+    expect(result.name).toBe('AbortError');
+    expect(result.message).toBe('test');
   });
 });
 
